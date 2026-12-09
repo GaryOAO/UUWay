@@ -1762,6 +1762,82 @@ class DoctorTests(CliCase):
         self.assertIn("服务配置", failed)
         self.assertIn("UU 已安装", failed)
 
+    def test_disabled_grant_guard_is_a_warning_not_a_failure(self):
+        ctx = self.context()
+        ctx.config_dir.mkdir(mode=0o700, parents=True)
+        ctx.grant_guard_config.write_text('{"version":1,"enabled":false}')
+        args = Namespace(prefix=self.prefix, json=True)
+        with patch.object(cli.Context, "probe", lambda self, argv, **kw: completed(argv, 127)):
+            _, output = self.quiet(cli.command_doctor, args)
+        results = json.loads(output)
+        by_name = {item["name"]: item["level"] for item in results}
+        self.assertEqual(by_name.get("uu-native-grant-guard 已手动停用"), "warn")
+        self.assertNotIn("uu-native-grant-guard 运行中", by_name)
+
+
+class GrantCommandTests(CliCase):
+    def test_grant_guard_off_and_on_toggle_unit_and_preference(self):
+        ctx = self.record_commands(self.context())
+        ctx.unit_dir.mkdir(mode=0o700, parents=True)
+        (ctx.unit_dir / "uu-native-grant-guard.service").write_text(cli.SERVICE_MARKER + "\n")
+
+        off_args = cli.build_parser().parse_args(["grant", "guard", "off", "--yes", "--prefix", str(self.prefix)])
+        with patch.object(cli, "Context", return_value=ctx):
+            self.assertEqual(self.quiet(cli.command_grant, off_args)[0], 0)
+        self.assertFalse(cli.grant_guard_enabled(ctx))
+        self.assertIn(["systemctl", "--user", "disable", "--now", "uu-native-grant-guard.service"], self.commands)
+        self.assertNotIn("uu-native-grant-guard", cli.active_services(ctx))
+
+        self.commands.clear()
+        on_args = cli.build_parser().parse_args(["grant", "guard", "on", "--yes", "--prefix", str(self.prefix)])
+        with patch.object(cli, "Context", return_value=ctx):
+            self.assertEqual(self.quiet(cli.command_grant, on_args)[0], 0)
+        self.assertTrue(cli.grant_guard_enabled(ctx))
+        self.assertIn(["systemctl", "--user", "enable", "--now", "uu-native-grant-guard.service"], self.commands)
+        self.assertIn("uu-native-grant-guard", cli.active_services(ctx))
+
+    def test_grant_status_and_revoke_delegate_to_guard_script(self):
+        ctx = self.record_commands(self.context())
+        self.active.add("uu-native-grant-guard")
+
+        def probe(argv, **kwargs):
+            argv = [str(part) for part in argv]
+            if "--status" in argv:
+                return completed(argv, 0, json.dumps({
+                    "cached_count": 2,
+                    "revoked_count": 0,
+                    "permission_store_reachable": True,
+                    "grants": [{"table": "screencast", "token_sha256_12": "abcdef123456",
+                                "in_token_file": True, "cached": True,
+                                "in_permission_store": True, "revoked": False}],
+                }))
+            return completed(argv, 0 if "uu-native-grant-guard.service" in argv else 3)
+
+        ctx.probe = probe
+        status_args = cli.build_parser().parse_args(["grant", "status", "--json", "--prefix", str(self.prefix)])
+        with patch.object(cli, "Context", return_value=ctx):
+            code, out = self.quiet(cli.command_grant, status_args)
+        self.assertEqual(code, 0)
+        parsed = json.loads(out)
+        self.assertTrue(parsed["guard_enabled"])
+        self.assertTrue(parsed["guard_active"])
+        self.assertEqual(parsed["cached_count"], 2)
+
+        def run(argv, **kwargs):
+            argv = [str(part) for part in argv]
+            self.commands.append(argv)
+            return completed(argv, 0, json.dumps({"revoked": [{"table": "screencast", "id": "tok-1"}]}))
+
+        ctx.run = run
+        ctx.assume_yes = True
+        revoke_args = cli.build_parser().parse_args(["grant", "revoke", "screen", "--yes", "--prefix", str(self.prefix)])
+        with patch.object(cli, "Context", return_value=ctx):
+            code, out = self.quiet(cli.command_grant, revoke_args)
+        self.assertEqual(code, 0)
+        self.assertTrue(any(c[1].endswith("uu-native-grant-guard.py") and "--revoke" in c and "screen" in c
+                            for c in self.commands))
+        self.assertIn("已撤销 1 条", out)
+
 
 if __name__ == "__main__":
     unittest.main()

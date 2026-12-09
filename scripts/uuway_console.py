@@ -36,6 +36,7 @@ MAX_DESKTOP_SEND_PATH = 4096
 UPDATE_INTERVAL = 6 * 3600
 SERVICE_NAMES = {
     "uu-native-bridge.service": "远程连接",
+    "uu-native-grant-guard.service": "授权守护服务",
     "uu-native-text.service": "文字兼容服务",
     "uu-native-display.service": "显示保护服务",
 }
@@ -332,7 +333,8 @@ def _mapping_rows(runtime):
 
 
 def _service_properties():
-    units = ("uu-native-bridge.service", "uu-native-text.service", "uu-native-display.service")
+    units = ("uu-native-bridge.service", "uu-native-grant-guard.service",
+             "uu-native-text.service", "uu-native-display.service")
     try:
         result = subprocess.run(
             ["/usr/bin/systemctl", "--user", "show", *units,
@@ -432,6 +434,7 @@ def collect_status():
     lines = ["UUWay 状态与能力", ""]
     names = {
         "uu-native-bridge.service": "主服务",
+        "uu-native-grant-guard.service": "授权守护服务",
         "uu-native-text.service": "文本兼容服务",
         "uu-native-display.service": "显示回滚服务",
     }

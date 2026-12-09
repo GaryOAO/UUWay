@@ -81,6 +81,7 @@ class ManifestCoverageTests(unittest.TestCase):
 
     def test_scripts_cover_the_runtime_closure(self):
         entries = {"uu-native-service.py", "uu-native-text-service.py", "uu-native-display-service.py",
+                   "uu-native-grant-guard.py",
                    "uuway_console.py", "uuway_cli.py", "install-uu-native-service.py",
                    "configure-uu-wine-mappings.py", "probe-wayland-portal.py",
                    "package-uu-native-runtime.py", "native_launcher_migration.py"}
@@ -91,12 +92,12 @@ class ManifestCoverageTests(unittest.TestCase):
 
     def test_service_templates_match_the_unit_names_the_installer_writes(self):
         source = (ROOT / "scripts/install-uu-native-service.py").read_text()
-        self.assertIn("('text', 'display', 'bridge')", source)
+        self.assertIn("('grant-guard', 'text', 'display', 'bridge')", source)
         self.assertEqual(sorted(deb_manifest.SYSTEMD_TEMPLATES),
-                         sorted(f"uu-native-{name}.service.in" for name in ("text", "display", "bridge")))
+                         sorted(f"uu-native-{name}.service.in" for name in ("grant-guard", "text", "display", "bridge")))
 
     def test_graphical_session_services_receive_the_session_bus(self):
-        for name in ("text", "display", "bridge"):
+        for name in ("grant-guard", "text", "display", "bridge"):
             text = (ROOT / f"systemd/uu-native-{name}.service.in").read_text()
             self.assertIn("Environment=XDG_RUNTIME_DIR=%t\n", text)
             self.assertIn("Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus\n", text)
@@ -187,7 +188,7 @@ class MetadataTests(unittest.TestCase):
                          "Wine is not packaged by Ubuntu, so it cannot be a hard dependency")
 
     def test_units_that_run_from_the_package_are_skipped_once_it_is_gone(self):
-        for name in ("text", "display"):
+        for name in ("grant-guard", "text", "display"):
             template = (ROOT / f"systemd/uu-native-{name}.service.in").read_text()
             script = re.search(r'^ExecStart=/usr/bin/python3 "(@ROOT@/scripts/[^"]+)"', template, re.M).group(1)
             self.assertIn(f"\nConditionPathExists={script}\n", template, name)

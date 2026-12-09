@@ -4,6 +4,7 @@ Description=UU authorized native text and clipboard service
 # After the package is removed this unit stays behind in the user's home; skip it quietly.
 ConditionPathExists=@ROOT@/scripts/uu-native-text-service.py
 After=graphical-session.target
+After=uu-native-grant-guard.service
 PartOf=graphical-session.target
 StartLimitIntervalSec=300
 StartLimitBurst=5

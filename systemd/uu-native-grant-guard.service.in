@@ -1,0 +1,32 @@
+# Managed by UURB native installer; independent of UU/video reconnects.
+[Unit]
+Description=UU native Wayland Portal grant preservation guard
+# After the package is removed this unit stays behind in the user's home; skip it quietly.
+ConditionPathExists=@ROOT@/scripts/uu-native-grant-guard.py
+After=graphical-session.target
+PartOf=graphical-session.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+Environment=XDG_RUNTIME_DIR=%t
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+ExecStart=/usr/bin/python3 "@ROOT@/scripts/uu-native-grant-guard.py" --config "%h/.config/uurb/native-runtime.json"
+Restart=on-failure
+RestartSec=2
+WatchdogSec=30
+TimeoutStartSec=30
+TimeoutStopSec=15
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+MemoryMax=128M
+TasksMax=32
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical-session.target

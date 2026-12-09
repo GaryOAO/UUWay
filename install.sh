@@ -366,7 +366,7 @@ if should_run 6; then
     run systemctl --user daemon-reload
     info "加载多屏与超级屏显示服务（移除现有超级屏，保留文字服务）"
     run systemctl --user restart uu-native-display
-    run systemctl --user enable --now uu-native-display uu-native-text uu-native-bridge
+    run systemctl --user enable --now uu-native-grant-guard uu-native-display uu-native-text uu-native-bridge
     # A re-run brings in the new runtime.
     run systemctl --user restart uu-native-bridge
     if ((!dry_run)); then

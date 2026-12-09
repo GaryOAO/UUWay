@@ -236,7 +236,8 @@ def check_release(stage, tag, installed, *, run=subprocess.run, target=DEFAULT_T
 # The transaction.  Everything below runs as root, from a private copy of this file.
 # ---------------------------------------------------------------------------------------
 
-SERVICES = ('uu-native-display', 'uu-native-text', 'uu-native-bridge')
+CORE_SERVICES = ('uu-native-display', 'uu-native-text', 'uu-native-bridge')
+SERVICES = ('uu-native-grant-guard', *CORE_SERVICES)
 UU_PROCESSES = ('GameViewerServer.exe', 'GameViewerService.exe')
 SESSION_KEYS = ('XDG_SESSION_TYPE', 'XDG_CURRENT_DESKTOP', 'WAYLAND_DISPLAY', 'DISPLAY', 'XAUTHORITY',
                 'HYPRLAND_INSTANCE_SIGNATURE')
@@ -528,7 +529,7 @@ def snapshot_health(job):
 
 def baseline_problems(baseline):
     """Why a machine that is not healthy now cannot be updated safely (empty list: fine)."""
-    problems = [f'{name} 没有在运行' for name in SERVICES if not baseline['units'].get(name, {}).get('active')]
+    problems = [f'{name} 没有在运行' for name in CORE_SERVICES if not baseline['units'].get(name, {}).get('active')]
     if not baseline['processes'].get(UU_PROCESSES[0]):
         problems.append(f'{UU_PROCESSES[0]} 没有在运行')
     return problems
@@ -536,7 +537,8 @@ def baseline_problems(baseline):
 
 def judge(baseline, state, *, network_up):
     """Problems in one snapshot, measured against the baseline taken before the update."""
-    problems = [f'{name} 没有在运行' for name in SERVICES if not state['units'].get(name, {}).get('active')]
+    required = [name for name in SERVICES if name in CORE_SERVICES or baseline['units'].get(name, {}).get('active')]
+    problems = [f'{name} 没有在运行' for name in required if not state['units'].get(name, {}).get('active')]
     for name, count in baseline['processes'].items():
         if count and not state['processes'].get(name):
             problems.append(f'{name} 没有在运行')

@@ -4,6 +4,7 @@ Description=UU native Wayland GPU bridge
 After=graphical-session.target
 Wants=uu-native-text.service
 Wants=uu-native-display.service
+After=uu-native-grant-guard.service
 After=uu-native-text.service
 After=uu-native-display.service
 PartOf=graphical-session.target

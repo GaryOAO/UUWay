@@ -40,7 +40,8 @@ PYTHON = '/usr/bin/python3'
 WINE_DIR = platform.wine_directory()
 WINE_SERIES = 'wine-11.0'
 WINE_PIN = platform.wine_pin_path()
-SERVICES = ('uu-native-display', 'uu-native-text', 'uu-native-bridge')
+GRANT_GUARD = 'uu-native-grant-guard'
+SERVICES = (GRANT_GUARD, 'uu-native-display', 'uu-native-text', 'uu-native-bridge')
 GDM_CONFIGS = (Path('/etc/gdm3/custom.conf'), Path('/etc/gdm/custom.conf'))  # Debian/Ubuntu, Fedora/Arch
 AUTOLOGIN_KEYS = ('AutomaticLoginEnable', 'AutomaticLogin')
 TIMED_KEYS = ('TimedLoginEnable', 'TimedLogin', 'TimedLoginDelay')
@@ -156,6 +157,10 @@ class Context:
         return self.config_dir / 'native-runtime.json'
 
     @property
+    def grant_guard_config(self):
+        return self.config_dir / 'grant-guard.json'
+
+    @property
     def unit_dir(self):
         return self.home / '.config/systemd/user'
 
@@ -217,6 +222,17 @@ def systemctl(ctx, *args):
 
 def unit_active(ctx, unit):
     return systemctl(ctx, 'is-active', '--quiet', unit + '.service').returncode == 0
+
+
+def grant_guard_enabled(ctx):
+    config = read_json(ctx.grant_guard_config)
+    if isinstance(config, dict) and config.get('version') == 1 and isinstance(config.get('enabled'), bool):
+        return config['enabled']
+    return True
+
+
+def active_services(ctx):
+    return SERVICES if grant_guard_enabled(ctx) else tuple(name for name in SERVICES if name != GRANT_GUARD)
 
 
 def read_json(path):
@@ -741,6 +757,16 @@ def portal_run(ctx):
         if backup is not None and not ctx.restore_state.exists():
             backup.rename(ctx.restore_state)  # keep the working grant when the new one failed
         raise
+    if not ctx.dry_run:
+        new_data = read_json(ctx.restore_state)
+        new_token = new_data.get('restore_token') if isinstance(new_data, dict) else None
+        guard_script = ROOT / 'scripts/uu-native-grant-guard.py'
+        if isinstance(new_token, str) and new_token:
+            ctx.probe([PYTHON, guard_script, '--state-dir', ctx.state_dir,
+                       '--restore-state', ctx.restore_state, '--table', 'screencast',
+                       '--unrevoke', new_token])
+        ctx.probe([PYTHON, guard_script, '--state-dir', ctx.state_dir,
+                   '--restore-state', ctx.restore_state, '--sync-once'])
     ok('屏幕共享已授权')
 
 
@@ -786,7 +812,7 @@ def runtime_done(ctx):
     return Path(config.get('bundle', '')) == package_bundle(ctx)
 
 
-BACKUP_CONFIG = ('native-runtime.json', 'text-backend.json', 'input-settings.json')
+BACKUP_CONFIG = ('native-runtime.json', 'text-backend.json', 'input-settings.json', 'grant-guard.json')
 RESTORE_NOTE = """To go back to the previous installation, from this directory:
   cp -a --remove-destination --no-preserve=mode home/. ~/
   systemctl --user daemon-reload && systemctl --user restart uu-native-bridge
@@ -890,7 +916,7 @@ def start_done(ctx):
     return (not ctx.restart_bridge and not ctx.restart_display and
             not getattr(ctx.args, 'restart_display', False) and
             not getattr(ctx.args, 'restart_services', False) and
-            all(unit_active(ctx, name) for name in SERVICES))
+            all(unit_active(ctx, name) for name in active_services(ctx)))
 
 
 def restart_services_confirmed(ctx):
@@ -919,16 +945,21 @@ def start_run(ctx):
         ctx.restart_bridge = True
     # Enabling with --now would boot UU here, then immediately kill it in
     # the restart below. Its Windows services can still be initializing.
-    ctx.run(['systemctl', '--user', 'enable', *(name + '.service' for name in SERVICES)])
+    enabled = active_services(ctx)
+    ctx.run(['systemctl', '--user', 'enable', *(name + '.service' for name in enabled)])
     if ctx.restart_bridge:
+        if GRANT_GUARD in enabled and not unit_active(ctx, GRANT_GUARD):
+            ctx.run(['systemctl', '--user', 'start', GRANT_GUARD + '.service'])
         if getattr(ctx.args, 'restart_services', False) and restart_services_confirmed(ctx):
-            ctx.run(['systemctl', '--user', 'restart', 'uu-native-display.service', 'uu-native-text.service'])
+            targets = ([GRANT_GUARD + '.service'] if GRANT_GUARD in enabled else []) + [
+                'uu-native-display.service', 'uu-native-text.service']
+            ctx.run(['systemctl', '--user', 'restart', *targets])
         elif not ctx.dry_run:
             info('文字服务保持运行，保留剪贴板所有权；'
                  '空闲时可用 uuway refresh --restart-services 一并重启。')
         ctx.run(['systemctl', '--user', 'restart', 'uu-native-bridge.service'])
     else:
-        ctx.run(['systemctl', '--user', 'start', *(name + '.service' for name in SERVICES)])
+        ctx.run(['systemctl', '--user', 'start', *(name + '.service' for name in enabled)])
     if not ctx.dry_run:
         time.sleep(5)
         if not unit_active(ctx, 'uu-native-bridge'):
@@ -1446,7 +1477,10 @@ def command_doctor(args):
         check('ok' if bundle.is_dir() else 'fail', '运行时目录存在', str(bundle))
         check('ok' if runtime_units_current(ctx) else 'warn', '服务单元由 UUWay 管理且指向当前安装')
     for name in SERVICES:
-        check('ok' if unit_active(ctx, name) else 'fail', f'{name} 运行中')
+        if name == GRANT_GUARD and not grant_guard_enabled(ctx):
+            check('warn', f'{name} 已手动停用', 'Portal 采集失败后可能需要重新点一次授权；开启：uuway grant guard on')
+        else:
+            check('ok' if unit_active(ctx, name) else 'fail', f'{name} 运行中')
         for dropin in sorted((ctx.unit_dir / (name + '.service.d')).glob('*.conf')):
             check('warn', f'{name} 有 drop-in 覆盖', str(dropin))
     for level, name, detail in vendor_update_notices(ctx):
@@ -1876,6 +1910,102 @@ def update_notices(ctx):
     return notices
 
 
+# --------------------------------------------------------------------- portal grant guard
+
+def _grant_guard_argv(ctx, *extra):
+    return [PYTHON, str(ROOT / 'scripts/uu-native-grant-guard.py'),
+            '--config', str(ctx.runtime_config),
+            '--state-dir', str(ctx.state_dir),
+            '--restore-state', str(ctx.restore_state),
+            *extra]
+
+
+def command_grant(args):
+    ctx = Context(args)
+    refuse_root()
+    action = getattr(args, 'grant_action', None) or 'status'
+    unit_name = GRANT_GUARD + '.service'
+    if action == 'status':
+        result = ctx.probe(_grant_guard_argv(ctx, '--status'))
+        detail = {}
+        if result.returncode == 0 and result.stdout.strip():
+            with contextlib.suppress(ValueError):
+                parsed = json.loads(result.stdout)
+                if isinstance(parsed, dict):
+                    detail = parsed
+        enabled = grant_guard_enabled(ctx)
+        running = unit_active(ctx, GRANT_GUARD)
+        payload = dict(guard_enabled=enabled, guard_active=running, **detail)
+        if getattr(args, 'json', False):
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+        state_label = '运行中' if running else ('已手动停用' if not enabled else '未运行')
+        print(f'Portal 授权守护（{unit_name}）：{state_label}')
+        print(f'缓存条目：{payload.get("cached_count", 0)} 条 · 已撤销名单：{payload.get("revoked_count", 0)} 条')
+        for item in payload.get('grants', ()):
+            table = '屏幕共享 (screencast)' if item.get('table') == 'screencast' else '远程输入/剪贴板 (remote-desktop)'
+            flags = []
+            if item.get('in_token_file'):
+                flags.append('本地令牌有效')
+            if item.get('cached'):
+                flags.append('守护已缓存')
+            if item.get('in_permission_store') is True:
+                flags.append('PermissionStore 在线')
+            elif item.get('in_permission_store') is False:
+                flags.append('PermissionStore 缺失')
+            if item.get('revoked'):
+                flags.append('已撤销')
+            print(f'  - {table} [{item.get("token_sha256_12", "?")}]: {" / ".join(flags) or "无"}')
+        print('提示：撤销已记住的授权用 uuway grant revoke；开关守护用 uuway grant guard on|off。')
+        return 0
+
+    if action == 'revoke':
+        target = getattr(args, 'target', 'all') or 'all'
+        table = getattr(args, 'table', None)
+        label = {'all': '所有 UUWay Portal 持久授权（屏幕共享与文字服务）',
+                 'screen': '屏幕共享授权 (screencast)',
+                 'screencast': '屏幕共享授权 (screencast)',
+                 'text': '文字与剪贴板授权 (remote-desktop)',
+                 'remote-desktop': '文字与剪贴板授权 (remote-desktop)'}.get(target, f'授权令牌 {target}')
+        if not ctx.confirm(f'撤销{label}？下次连接或启动服务时需要在本机重新点一次允许。'):
+            return 1
+        extra = (['--table', table] if table else []) + ['--revoke', target]
+        result = ctx.run(_grant_guard_argv(ctx, *extra), capture=True)
+        if ctx.dry_run:
+            return 0
+        summary = json.loads(result.stdout) if result.stdout.strip() else {}
+        count = len(summary.get('revoked', ()))
+        ok(f'已撤销 {count} 条授权记录，并加入防回填名单。')
+        info('重新授权屏幕共享：uuway setup --only portal --regrant-screen')
+        info('重新授权文字服务：systemctl --user restart uu-native-text')
+        return 0
+
+    if action == 'guard':
+        mode = args.mode
+        if mode == 'status':
+            args.grant_action = 'status'
+            return command_grant(args)
+        enable = mode == 'on'
+        if not ctx.dry_run:
+            ctx.config_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_atomic(ctx.grant_guard_config,
+                         json.dumps({'version': 1, 'enabled': enable}).encode(), 0o600)
+        else:
+            info(f'（演练）会写入 {ctx.grant_guard_config}：enabled={enable}')
+        unit_file = ctx.unit_dir / unit_name
+        if enable:
+            if unit_file.is_file() or ctx.dry_run:
+                ctx.run(['systemctl', '--user', 'enable', '--now', unit_name], check=False)
+                ok('已开启并启动 Portal 授权守护（uu-native-grant-guard）。')
+            else:
+                ok('已记录开启 Portal 授权守护；运行 uuway setup 或 uuway refresh 后启动。')
+        else:
+            ctx.run(['systemctl', '--user', 'disable', '--now', unit_name], check=False)
+            ok('已停用 Portal 授权守护；系统设置中的授权撤销将不再生效回填，采集中断后可能需要重新授权。')
+        return 0
+    raise SetupError(f'未知 grant 操作：{action}')
+
+
 # --------------------------------------------------------------------- uninstall
 
 def command_uninstall(args):
@@ -1965,6 +2095,27 @@ def build_parser():
     common(autologin)
     autologin.add_argument('action', choices=('on', 'off', 'status'))
     autologin.set_defaults(handler=command_autologin)
+
+    grant = commands.add_parser('grant', help='查看、撤销 Portal 持久授权或开关授权守护')
+    grant.add_argument('--prefix', type=Path)
+    grant.add_argument('--json', action='store_true', help='以 JSON 输出授权状态')
+    grant_sub = grant.add_subparsers(dest='grant_action')
+    grant_status = grant_sub.add_parser('status', help='查看屏幕共享与文字服务的 Portal 授权及守护状态')
+    grant_status.add_argument('--prefix', type=Path)
+    grant_status.add_argument('--json', action='store_true')
+    grant_revoke = grant_sub.add_parser('revoke', help='撤销已保存的 Portal 授权并阻止守护回填')
+    common(grant_revoke)
+    grant_revoke.add_argument('target', nargs='?', default='all',
+                              help='all（默认）、screen、text 或具体的 <token-id>')
+    grant_revoke.add_argument('--table', choices=('screen', 'screencast', 'text', 'remote-desktop'),
+                              help='仅在指定 PermissionStore 表中撤销')
+    grant_revoke.add_argument('--prefix', type=Path)
+    grant_guard = grant_sub.add_parser('guard', help='开启或停用 uu-native-grant-guard 用户级守护服务')
+    common(grant_guard)
+    grant_guard.add_argument('mode', choices=('on', 'off', 'status'))
+    grant_guard.add_argument('--prefix', type=Path)
+    grant_guard.add_argument('--json', action='store_true')
+    grant.set_defaults(handler=command_grant)
 
     update = commands.add_parser('update', help='检查并安装 UUWay 的新版本（不正常会自动回滚）')
     common(update)
