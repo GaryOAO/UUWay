@@ -257,7 +257,7 @@ class LivePermissionStoreGrantGuardTests(unittest.TestCase):
         self.state_dir.mkdir(mode=0o700)
         self.screen_file = self.state_dir / 'portal-probe.json'
         self.text_file = self.state_dir / 'text-portal.json'
-        self.bus_name = f'org.uuway.test.PermissionStore.p{os.getpid()}.{secrets.token_hex(4)}'
+        self.bus_name = f'org.uuway.test.PermissionStore.p{os.getpid()}.s{secrets.token_hex(4)}'
         self.server = subprocess.Popen(
             [sys.executable, '-c', FAKE_STORE_SERVER, self.bus_name],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -466,7 +466,7 @@ class LivePermissionStoreGrantGuardTests(unittest.TestCase):
             self.state_dir, self.token_files, [tok], bus_name=self.bus_name, client=self.client)
         self.assertFalse(probe_mod.restore_portal_grant(self.client.bus, snap, self.state_dir))
 
-    def test_daemon_subprocess_notifies_systemd_and_Recovers_live_deletions(self):
+    def test_daemon_subprocess_notifies_systemd_and_recovers_live_deletions(self):
         tok = '77777777-8888-9999-aaaa-bbbbbbbbbbbb'
         probe_mod.save_restore_token(self.screen_file, tok)
         payload = self.sample_payload('GNOME', 'HDMI-A-1', b'daemon-e2e')
