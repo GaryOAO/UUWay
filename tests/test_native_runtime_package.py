@@ -531,6 +531,9 @@ class PackageIsolationTests(unittest.TestCase):
                 unit=(units/f'uu-native-{name}.service').read_text()
                 self.assertIn(str(ROOT/f'scripts/uu-native-{name}-service.py'),unit)
                 self.assertNotIn(str(bundle),unit)
+            guard_unit = (units / 'uu-native-grant-guard.service').read_text()
+            self.assertIn(str(ROOT / 'scripts/uu-native-grant-guard.py'), guard_unit)
+            self.assertNotIn(str(bundle), guard_unit)
             main = units / 'uu-native-bridge.service'
             self.assertNotIn('@DISPLAY_POLICY@', main.read_text())
             with patch.object(installer.Path, 'home', return_value=root), contextlib.redirect_stdout(io.StringIO()):

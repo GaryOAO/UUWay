@@ -112,6 +112,8 @@ class TextPortal:
         clipboard = self.call('org.freedesktop.DBus.Properties', 'GetAll', '(s)', (CLIPBOARD,)).unpack()[0]
         if remote.get('version', 0) < 2 or clipboard.get('version', 0) < 1 or not remote.get('AvailableDeviceTypes', 0) & 1:
             raise RuntimeError('Public keyboard/clipboard Portal interfaces unavailable')
+        grant_snapshot = None
+        portal_started = False
         try:
             result = self.request('CreateSession', '(a{sv})', (),
                 {'session_handle_token': GLib.Variant('s', 'uurb_text_' + secrets.token_hex(12))})
@@ -125,11 +127,15 @@ class TextPortal:
                     Gio.DBusSignalFlags.NONE, callback, None))
             options = {'types': GLib.Variant('u', 1), 'persist_mode': GLib.Variant('u', 2)}
             token = restore.load_restore_token(self.state_path)
+            state_dir = Path(self.state_path).parent if self.state_path else None
             if token:
                 options['restore_token'] = GLib.Variant('s', token)
+                grant_snapshot = restore.snapshot_portal_grant(
+                    self.bus, 'remote-desktop', token, state_dir)
             self.request('SelectDevices', '(oa{sv})', (self.session,), options)
             self.call(CLIPBOARD, 'RequestClipboard', '(oa{sv})', (self.session, {}))
             result = self.request('Start', '(osa{sv})', (self.session, ''), {})
+            portal_started = True
             if result.get('devices') != 1 or result.get('clipboard_enabled') is not True or result.get('streams'):
                 raise RuntimeError('Expected only authorized keyboard and clipboard, no capture')
             if result.get('restore_token'):
@@ -143,7 +149,10 @@ class TextPortal:
             except (ImportError, GLib.Error, RuntimeError):
                 self.revisions = None  # Pure text still works; revisions fail closed.
         except BaseException:
+            bus = self.bus
             self.close()
+            if grant_snapshot is not None and not portal_started:
+                restore.restore_portal_grant(bus, grant_snapshot, Path(self.state_path).parent if self.state_path else None)
             raise
 
     def _closed(self, *args):

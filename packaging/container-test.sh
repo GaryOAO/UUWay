@@ -157,7 +157,8 @@ check "install-uu-native-service.py stages config and units" as_user /usr/bin/py
     --restore-state /home/tester/.local/state/uurb/portal-probe.json --state-parent /home/tester/.local/state/uurb \
     --text-socket /home/tester/.local/state/uurb/text.sock --cursor-mode metadata --preserve-display-session
 units=/home/tester/.config/systemd/user
-check "text and display run from /usr/lib/uuway, the bridge from the user's bundle" bash -c "
+check "grant-guard, text and display run from /usr/lib/uuway, the bridge from the user's bundle" bash -c "
+    grep -q 'ExecStart=/usr/bin/python3 \"$lib/scripts/uu-native-grant-guard.py\"' $units/uu-native-grant-guard.service &&
     grep -q 'ExecStart=/usr/bin/python3 \"$lib/scripts/uu-native-text-service.py\"' $units/uu-native-text.service &&
     grep -q 'ExecStart=/usr/bin/python3 \"$lib/scripts/uu-native-display-service.py\"' $units/uu-native-display.service &&
     grep -q 'ExecStart=/usr/bin/python3 \"$bundle/scripts/uu-native-service.py\"' $units/uu-native-bridge.service"

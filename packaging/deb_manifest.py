@@ -36,6 +36,7 @@ RUNTIME_SCRIPTS = (
     'probe-wayland-portal.py',
     'uu-native-capture-broker.py',
     'uu-native-display-service.py',
+    'uu-native-grant-guard.py',
     'uu-native-service.py',
     'uu-native-text-service.py',
     'uu-native-text.py',
@@ -52,6 +53,7 @@ RUNTIME_SCRIPTS = (
 SYSTEMD_TEMPLATES = (
     'uu-native-bridge.service.in',
     'uu-native-display.service.in',
+    'uu-native-grant-guard.service.in',
     'uu-native-text.service.in',
 )
 

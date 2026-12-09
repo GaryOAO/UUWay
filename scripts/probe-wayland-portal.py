@@ -18,6 +18,94 @@ ROOT = Path(__file__).resolve().parents[1]
 SERVICE = 'org.freedesktop.portal.Desktop'
 PATH = '/org/freedesktop/portal/desktop'
 SCREENCAST = 'org.freedesktop.portal.ScreenCast'
+PERMISSION_STORE = 'org.freedesktop.impl.portal.PermissionStore'
+PERMISSION_STORE_PATH = '/org/freedesktop/impl/portal/PermissionStore'
+PERMISSION_STORE_IFACE = 'org.freedesktop.impl.portal.PermissionStore'
+GRANT_GUARD_CACHE = 'portal-grant-guard.json'
+
+
+def _grant_is_revoked(state_dir, table, token_id):
+    if state_dir is None:
+        return False
+    cache_path = Path(state_dir) / GRANT_GUARD_CACHE
+    try:
+        fd = os.open(cache_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or
+                    info.st_mode & 0o077 or not 0 < info.st_size <= 1024 * 1024):
+                return True
+            data = json.load(stream)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    revoked = data.get('revoked')
+    if not isinstance(revoked, list):
+        return False
+    return token_id in revoked or f'{table}:{token_id}' in revoked
+
+
+def snapshot_portal_grant(bus, table, token_id, state_dir=None, bus_name=PERMISSION_STORE):
+    """Best-effort PermissionStore Lookup before SelectSources/SelectDevices consumes the token."""
+    if not isinstance(token_id, str) or not 0 < len(token_id) <= 4096:
+        return None
+    if _grant_is_revoked(state_dir, table, token_id):
+        return None
+    try:
+        from gi.repository import Gio, GLib
+        reply = bus.call_sync(
+            bus_name, PERMISSION_STORE_PATH, PERMISSION_STORE_IFACE, 'Lookup',
+            GLib.Variant('(ss)', (table, token_id)), GLib.VariantType.new('(a{sas}v)'),
+            Gio.DBusCallFlags.NONE, 2000, None)
+        if not isinstance(reply, GLib.Variant):
+            return None
+        perms_variant = reply.get_child_value(0)
+        perms = perms_variant.unpack()
+        inner_data = reply.get_child_value(1).get_variant()
+        if not isinstance(perms, dict) or not perms or not isinstance(inner_data, GLib.Variant):
+            return None
+        return (table, token_id, perms_variant, inner_data, bus_name)
+    except Exception:
+        return None
+
+
+def restore_portal_grant(bus, snapshot, state_dir=None):
+    """Restore a consumed PermissionStore entry if Start did not complete and it was not revoked."""
+    if snapshot is None:
+        return False
+    table, token_id, perms_variant, inner_data, bus_name = snapshot
+    if _grant_is_revoked(state_dir, table, token_id):
+        return False
+    try:
+        from gi.repository import Gio, GLib
+        try:
+            existing = bus.call_sync(
+                bus_name, PERMISSION_STORE_PATH, PERMISSION_STORE_IFACE, 'Lookup',
+                GLib.Variant('(ss)', (table, token_id)), GLib.VariantType.new('(a{sas}v)'),
+                Gio.DBusCallFlags.NONE, 2000, None)
+            if isinstance(existing, GLib.Variant) and existing.get_child_value(0).unpack():
+                return False
+        except GLib.Error:
+            pass
+        arguments = GLib.Variant.new_tuple(
+            GLib.Variant('s', table),
+            GLib.Variant('b', True),
+            GLib.Variant('s', token_id),
+            perms_variant,
+            GLib.Variant.new_variant(inner_data),
+        )
+        bus.call_sync(
+            bus_name, PERMISSION_STORE_PATH, PERMISSION_STORE_IFACE, 'Set',
+            arguments, None, Gio.DBusCallFlags.NONE, 2000, None)
+        return True
+    except Exception:
+        return False
 
 
 def load_restore_token(path):
@@ -275,6 +363,8 @@ def main():
     sender = bus.get_unique_name()[1:].replace('.', '_')
     session = None
     remote_fd = None
+    grant_snapshot = None
+    portal_started = False
 
     def request(method, signature, arguments, options):
         token = 'uurb_' + secrets.token_hex(12)
@@ -339,6 +429,8 @@ def main():
             selection['persist_mode'] = GLib.Variant('u', 2)
             if restore_token:
                 selection['restore_token'] = GLib.Variant('s', restore_token)
+                grant_snapshot = snapshot_portal_grant(
+                    bus, 'screencast', restore_token, args.restore_state.parent)
         request('SelectSources', '(oa{sv})', (session,), selection)
         notice = ('硬件编码样本仅用于匿名临时解码校验，不持久保存或上传画面。' if args.encode else
                   '仅检查帧到达情况/缓冲元数据，不保存画面。')
@@ -347,6 +439,7 @@ def main():
         print('如出现授权窗口，请选择并允许共享屏幕；' + notice, file=sys.stderr, flush=True)
         start_time = time.monotonic()
         started = request('Start', '(osa{sv})', (session, ''), {})
+        portal_started = True
         start_ms = round((time.monotonic() - start_time) * 1000)
         # Save a freshly issued token immediately: a capture failure must not
         # discard/roll back the portal's rotated capability. Never print it.
@@ -426,6 +519,8 @@ def main():
                               None, None, Gio.DBusCallFlags.NONE, 3000, None)
             except GLib.Error:
                 pass
+        if grant_snapshot is not None and not portal_started:
+            restore_portal_grant(bus, grant_snapshot, args.restore_state.parent if args.restore_state else None)
 
 
 if __name__ == '__main__':

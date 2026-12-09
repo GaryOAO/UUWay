@@ -89,7 +89,7 @@ def install(bundle, prefix, restore_state, state_parent, text_socket, cursor_mod
     info = unit_dir.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
         raise ValueError('Unsafe user unit directory')
-    units = [unit_dir / ('uu-native-' + name + '.service') for name in ('text', 'display', 'bridge')]
+    units = [unit_dir / ('uu-native-' + name + '.service') for name in ('grant-guard', 'text', 'display', 'bridge')]
     old_display_policy = False
     for unit in units:
         if unit.exists() or unit.is_symlink():

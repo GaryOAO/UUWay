@@ -14,7 +14,7 @@ remove|deconfigure)
             timeout 200 runuser -u "$user" -- env XDG_RUNTIME_DIR="$runtime" \
                 DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
                 systemctl --user stop uu-native-bridge.service uu-native-text.service \
-                uu-native-display.service >/dev/null 2>&1 || true
+                uu-native-display.service uu-native-grant-guard.service >/dev/null 2>&1 || true
         done
     fi
     echo "uuway: services stopped. Your Wine prefix, UU login and settings are kept; run 'uuway uninstall' first next time to also remove the per-user service files."
